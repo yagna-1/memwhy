@@ -282,6 +282,7 @@ pub fn analyze(
             explained as f64 / acc.rss_bytes as f64
         },
         kernel_rss_bytes: input.rollup.map(|r| r.rss).or(input.status.vm_rss),
+        memory_readable: input.mem.is_some(),
         decoders: runs,
         bytes_read: budget.as_ref().map_or(0, BudgetedMemory::bytes_read),
         read_calls: budget.as_ref().map_or(0, BudgetedMemory::calls),

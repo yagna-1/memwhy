@@ -330,6 +330,8 @@ pub struct Coverage {
     pub explained_ratio: f64,
     /// `Rss` that the kernel reports in `smaps_rollup`, for comparison.
     pub kernel_rss_bytes: Option<u64>,
+    /// Process memory could be opened, so allocators could be decoded.
+    pub memory_readable: bool,
     /// Which decoders ran.
     pub decoders: Vec<DecoderRun>,
     /// Bytes read from process memory.
