@@ -30,11 +30,25 @@ have_everything() {
     [ "$mode" = smoke ] || command -v gcc >/dev/null 2>&1
 }
 
+# Debian 11 is past its support, and its mirrors no longer serve the files
+# the package index lists (debian-security answers 404). archive.debian.org
+# keeps the whole release; its Release files have expired, so the date check
+# is switched off for this release only.
+use_debian_archive() {
+    if [ "${ID:-}" = debian ] && [ "${VERSION_ID:-}" = 11 ]; then
+        echo "deb http://archive.debian.org/debian bullseye main" >/etc/apt/sources.list
+        echo "deb http://archive.debian.org/debian-security bullseye-security main" >>/etc/apt/sources.list
+        rm -f /etc/apt/sources.list.d/*
+        echo 'Acquire::Check-Valid-Until "false";' >/etc/apt/apt.conf.d/99archive
+    fi
+}
+
 install_packages() {
     if have_everything; then
         return
     fi
     if command -v apt-get >/dev/null 2>&1; then
+        use_debian_archive
         apt-get update -qq
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             gcc libc6-dev procps jq >/dev/null

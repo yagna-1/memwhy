@@ -24,6 +24,14 @@
 # capabilities (`--cap-drop ALL`) and the target runs as another user: files
 # under /proc/PID belong to that user. docs/kubernetes.md has the details.
 #
+# On Ubuntu and Debian hosts with AppArmor, docker's default profile also
+# stops the container from reading a process that is not confined by that same
+# profile, which includes every ordinary host process (--pid=host). The symptom
+# is exit status 4 although the two flags above are present. Add
+# `--security-opt apparmor=unconfined` for host processes. Reading another
+# container that runs under the same default profile is expected to work
+# without it, but that is not confirmed yet (CI records it).
+#
 # This is not --privileged, and it does not need to be.
 
 ARG RUST_VERSION=1.85

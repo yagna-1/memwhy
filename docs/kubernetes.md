@@ -24,6 +24,15 @@ The image runs as root on purpose: a non-root user loses the capability added wi
     docker run --rm --pid=container:NAME --cap-add SYS_PTRACE memwhy 1       # one container's main process
     docker run --rm --pid=host --cap-add SYS_PTRACE memwhy nginx             # any process on the host, by name
 
+**AppArmor.** On Ubuntu and Debian hosts, Docker's default AppArmor profile only lets a container read processes confined by the same
+profile. A host process is not, so with `--pid=host` memwhy exits with status 4 even though `SYS_PTRACE` is set. Add
+`--security-opt apparmor=unconfined` to that command. This was seen on a GitHub Actions runner (Ubuntu 24.04) and matches how the profile works, but
+it was not confirmed by reading the profile on that machine. Looking at another container that runs under the same default profile is expected
+to work without the option; CI records the result and this text will be updated. Hosts without AppArmor (such as the one used for the examples
+above, and Fedora or Rocky with SELinux defaults) need nothing extra. In Kubernetes, containerd and CRI-O apply their own default profile on
+AppArmor hosts, so the same limit can apply: set `appArmorProfile: { type: Unconfined }` in the ephemeral container's `securityContext` if memwhy
+is refused despite `SYS_PTRACE` (kubectl debug `--custom` can supply it).
+
 These worked in testing against a target running as another user. If you also pass `--cap-drop ALL`, add `--cap-add DAC_READ_SEARCH`, or the files of
 a process owned by another user cannot be opened; Docker's default capability set already has `DAC_OVERRIDE`, which does the same.
 
