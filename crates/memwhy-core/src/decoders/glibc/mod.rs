@@ -25,7 +25,7 @@ mod tests;
 use crate::decoder::{Claim, Decoded, Decoder, Detection, Target};
 use crate::error::DecodeError;
 use crate::model::{BucketKind, Confidence};
-use crate::proc::{CachedMemory, LibcKind, Memory, MemoryExt};
+use crate::proc::{CachedMemory, LibcKind, MapPath, Memory, MemoryExt};
 
 use assemble::{apply_overrides, arena_stats, build_stats, overrides_of, Override, Tally};
 use caches::{
@@ -33,7 +33,7 @@ use caches::{
     CacheScan, RegionIndex,
 };
 use discover::{discover, other_allocator_hint};
-use heap::{regions_of, walk_region, Region, WalkResult, OWNER};
+use heap::{fenced_regions, regions_of, walk_region, Region, WalkResult, OWNER};
 
 /// The glibc decoder. Register it with `Box::new(GlibcDecoder)`.
 #[derive(Debug, Default, Clone, Copy)]
@@ -78,6 +78,10 @@ fn version_at_least(v: Option<&str>, major: u32, minor: u32) -> bool {
     let (a, b) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
     (a, b) >= (major, minor)
 }
+
+/// Differences below this between what an arena owns and what was found are
+/// rounding to pages, not missing mappings.
+const MISSING_SLACK: u64 = 64 << 10;
 
 /// Walks a region again while the target may have changed under the walk,
 /// up to `torn_retries` times, and keeps the cleanest result. A walk that
@@ -134,6 +138,22 @@ fn decode(t: &Target) -> Result<Decoded, DecodeError> {
     for (i, a) in found.arenas.iter().enumerate() {
         regions.extend(regions_of(t, t.mem, i, a, &mut taken, &mut notes));
     }
+    let main_index = found.arenas.iter().position(|a| a.main);
+    let main_left_brk = regions.iter().any(|r| {
+        r.main
+            && t.mapping_at(r.base)
+                .is_some_and(|m| m.path != MapPath::Heap)
+    });
+    if let (Some(i), true) = (main_index, main_left_brk) {
+        let earlier = fenced_regions(t, t.mem, i, &taken, &regions);
+        if !earlier.is_empty() {
+            notes.push(format!(
+                "{} earlier mappings of the main arena were found by their fence posts",
+                earlier.len()
+            ));
+        }
+        regions.extend(earlier);
+    }
     regions.sort_by_key(|r| r.start);
 
     // Walk every region.
@@ -142,6 +162,27 @@ fn decode(t: &Target) -> Result<Decoded, DecodeError> {
     let mut free_chunks: Vec<(u64, u64)> = Vec::new();
     let mut candidates: Vec<(u64, u64)> = Vec::new();
     let (mut bad, mut top_bytes, mut fence_bytes) = (0u64, 0u64, 0u64);
+    // A main arena that left brk may own mappings that could not be found.
+    // Its own count of bytes obtained from the system says how much is missing.
+    if main_left_brk {
+        let located: u64 = regions
+            .iter()
+            .filter(|r| r.main)
+            .map(|r| r.end.saturating_sub(r.start))
+            .sum();
+        let owned = found
+            .arenas
+            .iter()
+            .find(|a| a.main)
+            .map_or(0, |a| a.system_mem);
+        if owned > located.saturating_add(MISSING_SLACK) {
+            bad += owned - located;
+            notes.push(format!(
+                "{} bytes of the main arena lie in mappings that were not located",
+                owned - located
+            ));
+        }
+    }
     let (mut torn_any, mut truncated) = (false, false);
     for r in &regions {
         let Some(arena) = found.arenas.get(r.arena) else {

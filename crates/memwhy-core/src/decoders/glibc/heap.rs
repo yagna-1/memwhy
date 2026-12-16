@@ -172,19 +172,7 @@ fn main_regions(
                 notes.push(
                     "the main arena continues in an ordinary mapping instead of [heap]".to_string(),
                 );
-                // The top chunk's own size says where the arena ends, which
-                // keeps the region from swallowing a neighbouring mapping.
-                let own_end = t
-                    .mem
-                    .read_u64(arena.top + 8)
-                    .map(chunk_size)
-                    .ok()
-                    .and_then(|sz| arena.top.checked_add(sz));
-                let whole = merged_end(t, m, false);
-                let end = match own_end {
-                    Some(e) if e > arena.top && e <= whole => e,
-                    _ => whole,
-                };
+                let end = merged_end(t, m, false);
                 out.push(Region {
                     arena: index,
                     base: m.start,
@@ -195,6 +183,63 @@ fn main_regions(
                 });
             }
             _ => {}
+        }
+    }
+    out
+}
+
+/// Earlier regions of a main arena that could not grow with brk. Each time
+/// brk failed, glibc mapped a new region and closed the old one with two
+/// fence posts, so a private read-write anonymous mapping that ends in that
+/// pattern and starts with a plausible chunk belongs to the arena. Mappings
+/// that are already taken (heaps of thread arenas) are left out.
+pub(super) fn fenced_regions(
+    t: &Target,
+    mem: &dyn Memory,
+    index: usize,
+    taken: &[u64],
+    known: &[Region],
+) -> Vec<Region> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while let Some(m) = t.maps.get(i) {
+        let end = merged_end(t, m, false);
+        // Skip past every mapping merged into this run.
+        let next = t.maps.partition_point(|x| x.start < end);
+        i = next.max(i + 1);
+        let plain = m.perms.read && m.perms.write && !m.perms.exec && !m.perms.shared;
+        if !plain
+            || !m.is_anonymous_like()
+            || taken.contains(&m.start)
+            || known.iter().any(|r| r.start < end && m.start < r.end)
+            || end - m.start < 4096
+        {
+            continue;
+        }
+        let (Ok(first), Ok(f1), Ok(f2)) = (
+            mem.read_u64(m.start + 8),
+            mem.read_u64(end - 24),
+            mem.read_u64(end - 8),
+        ) else {
+            continue;
+        };
+        let size = chunk_size(first);
+        let fence_pair = chunk_size(f1) == FENCEPOST
+            && f1 & PREV_INUSE != 0
+            && chunk_size(f2) <= FENCEPOST
+            && f2 & PREV_INUSE != 0;
+        if fence_pair && size >= MIN_CHUNK && size % CHUNK_ALIGN == 0 && m.start + size <= end {
+            out.push(Region {
+                arena: index,
+                base: m.start,
+                start: m.start,
+                end,
+                top: None,
+                main: true,
+            });
+        }
+        if out.len() >= 4096 {
+            break;
         }
     }
     out
@@ -278,6 +323,10 @@ struct Window<'a> {
 
 const FIRST_WINDOW: usize = 4096;
 
+/// A top chunk that ends less than a page before the end of its mapping owns
+/// the rest: brk heaps end at the break, which is not page aligned.
+const TOP_TAIL_SLACK: u64 = 4096;
+
 impl<'a> Window<'a> {
     fn new(mem: &'a dyn Memory, max: usize) -> Window<'a> {
         Window {
@@ -337,6 +386,7 @@ pub(super) fn walk_region(
     region: &Region,
     top: Option<u64>,
 ) -> WalkResult {
+    let mut top = top;
     let mut out = WalkResult::new();
     let end = region.end;
     let mut w = Window::new(mem, t.limits.read_chunk);
@@ -344,6 +394,8 @@ pub(super) fn walk_region(
     // The chunk whose in-use state is decided by the next header.
     let mut pending: Option<(u64, u64)> = None;
     let mut steps = 0u64;
+    // The previous chunk was the first of a pair of fence posts.
+    let mut after_fence = false;
 
     macro_rules! settle {
         ($prev:expr, $used:expr) => {{
@@ -373,15 +425,31 @@ pub(super) fn walk_region(
     }
 
     loop {
-        if let Some(top_addr) = top {
-            if a == top_addr {
-                if let Some(p) = pending.take() {
-                    settle!(p, true);
-                }
-                out.push(a, end.saturating_sub(a), BucketKind::UnusedTop);
-                out.top_bytes += end.saturating_sub(a);
+        if top == Some(a) {
+            if let Some(p) = pending.take() {
+                settle!(p, true);
+            }
+            // The top chunk normally runs to the end of the region. When the
+            // main arena could not grow with brk it continues in a mapping
+            // that earlier mappings of the arena sit right behind, so more
+            // chunks follow the top chunk.
+            let top_end = w
+                .ensure(a + 8, 8, end)
+                .then(|| w.word_at(a + 8))
+                .flatten()
+                .map(chunk_size)
+                .filter(|s| *s >= MIN_CHUNK && s % CHUNK_ALIGN == 0)
+                .and_then(|s| a.checked_add(s))
+                .filter(|e| *e <= end && end - *e >= TOP_TAIL_SLACK);
+            let stop = top_end.unwrap_or(end);
+            out.push(a, stop.saturating_sub(a), BucketKind::UnusedTop);
+            out.top_bytes += stop.saturating_sub(a);
+            if top_end.is_none() {
                 return out;
             }
+            top = None;
+            a = stop;
+            continue;
         }
         if a >= end {
             if let Some(p) = pending.take() {
@@ -413,10 +481,10 @@ pub(super) fn walk_region(
         } else {
             None
         };
-        // The last 16 bytes of a thread heap that was outgrown hold a fence
-        // post whose size is zero.
+        // Fence posts close a heap that was outgrown: one of 16 bytes, then
+        // one whose size field is zero.
         let size = field.map(|f| match chunk_size(f) {
-            0 if end.saturating_sub(a) == FENCEPOST => FENCEPOST,
+            0 if after_fence || end.saturating_sub(a) == FENCEPOST => FENCEPOST,
             s => s,
         });
         let valid = match (field, size) {
@@ -424,7 +492,7 @@ pub(super) fn walk_region(
                 let straddles_top = top.is_some_and(|ta| a < ta && a.saturating_add(s) > ta);
                 let fits = a.checked_add(s).is_some_and(|e| e <= end);
                 let regular = s >= MIN_CHUNK && s % CHUNK_ALIGN == 0;
-                let fence = s == FENCEPOST && end.saturating_sub(a) <= 2 * FENCEPOST;
+                let fence = s == FENCEPOST;
                 fits && !straddles_top && (regular || fence)
             }
             _ => false,
@@ -440,6 +508,7 @@ pub(super) fn walk_region(
         if let Some(p) = pending.take() {
             settle!(p, field & PREV_INUSE != 0);
         }
+        after_fence = size == FENCEPOST && !after_fence;
         if size == FENCEPOST {
             out.push(a, size, BucketKind::AllocatorOverhead);
             out.fence_bytes += size;
