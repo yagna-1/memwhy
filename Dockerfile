@@ -29,8 +29,8 @@
 # profile, which includes every ordinary host process (--pid=host). The symptom
 # is exit status 4 although the two flags above are present. Add
 # `--security-opt apparmor=unconfined` for host processes. Reading another
-# container that runs under the same default profile is expected to work
-# without it, but that is not confirmed yet (CI records it).
+# container that runs under the same default profile works without it.
+# CI checks both.
 #
 # This is not --privileged, and it does not need to be.
 

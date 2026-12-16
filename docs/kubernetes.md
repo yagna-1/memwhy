@@ -26,11 +26,9 @@ The image runs as root on purpose: a non-root user loses the capability added wi
 
 **AppArmor.** On Ubuntu and Debian hosts, Docker's default AppArmor profile only lets a container read processes confined by the same
 profile. A host process is not, so with `--pid=host` memwhy exits with status 4 even though `SYS_PTRACE` is set. Add
-`--security-opt apparmor=unconfined` to that command. This was seen on a GitHub Actions runner (Ubuntu 24.04) and matches how the profile works, but
-it was not confirmed by reading the profile on that machine. Looking at another container that runs under the same default profile is expected
-to work without the option; CI records the result and this text will be updated. Hosts without AppArmor (such as the one used for the examples
-above, and Fedora or Rocky with SELinux defaults) need nothing extra. In Kubernetes, containerd and CRI-O apply their own default profile on
-AppArmor hosts, so the same limit can apply: set `appArmorProfile: { type: Unconfined }` in the ephemeral container's `securityContext` if memwhy
+`--security-opt apparmor=unconfined` to that command. Looking at another container that runs under the same default profile works without the
+option. CI checks both on Ubuntu 24.04. Hosts without AppArmor need nothing extra. In Kubernetes, containerd and CRI-O apply their own default
+profile on AppArmor hosts, so the same limit can apply: set `appArmorProfile: { type: Unconfined }` in the ephemeral container's `securityContext` if memwhy
 is refused despite `SYS_PTRACE` (kubectl debug `--custom` can supply it).
 
 These worked in testing against a target running as another user. If you also pass `--cap-drop ALL`, add `--cap-add DAC_READ_SEARCH`, or the files of

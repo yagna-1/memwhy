@@ -338,19 +338,14 @@ jobs:
           docker run --rm memwhy:ci --version
           scripts/ci/smoke.sh docker run --rm --pid=host --cap-add SYS_PTRACE \
             --security-opt apparmor=unconfined memwhy:ci
-      # The same question for a process in another container, with no
-      # AppArmor override. Both containers run under docker-default, so this
-      # may work. It does not fail the job: it records which is true, in the
-      # job summary, so docs/kubernetes.md can say so.
+      # A process in another container, with no AppArmor override: both
+      # containers run under docker-default, so this is allowed.
       - name: Look at another container without the AppArmor override
-        continue-on-error: true
         run: |
           docker run -d --name memwhy-target alpine:latest sleep 300
           trap 'docker rm -f memwhy-target >/dev/null' EXIT
-          status=0
-          docker run --rm --pid=container:memwhy-target --cap-add SYS_PTRACE memwhy:ci --json 1 > "$RUNNER_TEMP/peer.json" || status=$?
-          echo "### Peer container, default AppArmor profile: exit status $status" >> "$GITHUB_STEP_SUMMARY"
-          [ "$status" -eq 0 ] && jq -e '.rss_bytes == ([.buckets[].bytes] | add)' "$RUNNER_TEMP/peer.json" > /dev/null
+          docker run --rm --pid=container:memwhy-target --cap-add SYS_PTRACE memwhy:ci --json 1 > "$RUNNER_TEMP/peer.json"
+          jq -e '.rss_bytes == ([.buckets[].bytes] | add)' "$RUNNER_TEMP/peer.json" > /dev/null
 
   # One job to require in branch protection, so the matrix can change without
   # editing the protection rules.
