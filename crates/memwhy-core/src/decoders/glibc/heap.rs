@@ -66,7 +66,7 @@ pub(super) fn regions_of(
                     break;
                 }
             };
-        if ar_ptr != arena.addr || size < 4096 || size > HEAP_MAX_SIZE {
+        if ar_ptr != arena.addr || !(4096..=HEAP_MAX_SIZE).contains(&size) {
             notes.push(format!(
                 "heap at {h:#x} does not belong to its arena; skipped"
             ));

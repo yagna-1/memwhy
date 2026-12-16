@@ -2,6 +2,12 @@
 //! data segment holding `main_arena`, a `[heap]`, optional thread arenas and
 //! mmapped blocks, laid out exactly as glibc lays them out. Because the
 //! builder knows what it put there, the expected totals are exact.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use crate::decoder::Target;
 use crate::limits::Limits;

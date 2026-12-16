@@ -86,7 +86,7 @@ fn walk_best(t: &Target, mem: &dyn Memory, region: &Region, top_addr: u64) -> (W
         let before = mem.read_u64(top_addr).ok();
         let top = region
             .top
-            .and_then(|_| before)
+            .and(before)
             .filter(|tp| *tp >= region.start && *tp < region.end);
         let result = walk_region(t, mem, region, top);
         let after = mem.read_u64(top_addr).ok();

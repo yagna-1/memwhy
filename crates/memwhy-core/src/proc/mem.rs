@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 
-use super::pagemap::{PageMap, ProcPagemap, SWAPPED_BIT};
+use super::pagemap::{PageMap, ProcPagemap, PRESENT_BIT, SWAPPED_BIT};
 
 /// Why a read failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -25,6 +25,13 @@ pub enum ReadError {
     #[error("page at {addr:#x} is swapped out and was not read")]
     SwappedOut {
         /// First address inside the swapped page.
+        addr: u64,
+    },
+    /// The page is not in memory. Reading it would make the kernel create it
+    /// in the target, so it is left alone.
+    #[error("page at {addr:#x} is not resident and was not read")]
+    NotResident {
+        /// First address inside the absent page.
         addr: u64,
     },
     /// The process exited.
@@ -45,7 +52,9 @@ impl ReadError {
     /// The first address that could not be read, when the error knows it.
     pub fn failing_addr(&self) -> Option<u64> {
         match self {
-            ReadError::Unmapped { addr } | ReadError::SwappedOut { addr } => Some(*addr),
+            ReadError::Unmapped { addr }
+            | ReadError::SwappedOut { addr }
+            | ReadError::NotResident { addr } => Some(*addr),
             _ => None,
         }
     }
@@ -137,8 +146,10 @@ const GUARD_BLOCK_PAGES: u64 = 4096;
 
 /// Live memory of a process through `/proc/PID/mem`, opened read-only.
 ///
-/// Before every read the page table is consulted so that swapped-out pages
-/// are skipped instead of being faulted back in.
+/// Before every read the page table is consulted so that swapped-out and
+/// never-touched pages are skipped instead of being faulted in. Reading an
+/// untouched page would map a zero page into the target and change what its
+/// page table says.
 #[derive(Debug)]
 pub struct ProcMem {
     file: File,
@@ -148,9 +159,21 @@ pub struct ProcMem {
 #[derive(Debug)]
 struct SwapGuard {
     pagemap: ProcPagemap,
-    // Block index -> bit set of swapped pages. Built lazily, one block is
-    // 4096 pages, so a 1 GiB heap needs 64 small entries.
-    blocks: RefCell<HashMap<u64, Vec<u64>>>,
+    // Block index -> which pages of the block were swapped or absent when the
+    // block was first looked at. One block is 4096 pages, so a 1 GiB heap needs
+    // 64 small entries.
+    blocks: RefCell<HashMap<u64, PageBlock>>,
+}
+
+#[derive(Debug)]
+struct PageBlock {
+    swapped: Vec<u64>,
+    absent: Vec<u64>,
+}
+
+fn bit_set(bits: &[u64], idx: usize) -> bool {
+    bits.get(idx / 64)
+        .is_some_and(|w| w & (1u64 << (idx % 64)) != 0)
 }
 
 impl ProcMem {
@@ -165,7 +188,43 @@ impl ProcMem {
         Ok(ProcMem { file, guard })
     }
 
-    fn first_swapped_page(&self, addr: u64, len: usize) -> Option<u64> {
+    fn load_block(guard: &SwapGuard, block: u64) -> Option<PageBlock> {
+        let pages = usize::try_from(GUARD_BLOCK_PAGES).ok()?;
+        let mut raw = vec![0u64; pages];
+        // A failed pagemap read (hole, vvar) marks nothing, so the read itself
+        // reports what is wrong.
+        if guard
+            .pagemap
+            .read_entries(block.saturating_mul(GUARD_BLOCK_PAGES), &mut raw)
+            .is_err()
+        {
+            return Some(PageBlock {
+                swapped: vec![0u64; pages / 64],
+                absent: vec![0u64; pages / 64],
+            });
+        }
+        let mut swapped = vec![0u64; pages / 64];
+        let mut absent = vec![0u64; pages / 64];
+        for (i, e) in raw.iter().enumerate() {
+            let target = if e & SWAPPED_BIT != 0 {
+                &mut swapped
+            } else if e & PRESENT_BIT == 0 {
+                &mut absent
+            } else {
+                continue;
+            };
+            if let Some(w) = target.get_mut(i / 64) {
+                *w |= 1u64 << (i % 64);
+            }
+        }
+        Some(PageBlock { swapped, absent })
+    }
+
+    /// The first page in `[addr, addr + len)` that must not be read, with the
+    /// reason. Swapped pages stay swapped for the whole run. A page that was
+    /// absent when the block was cached may have been touched since, so its
+    /// entry is read again before it is refused.
+    fn first_unreadable_page(&self, addr: u64, len: usize) -> Option<ReadError> {
         let guard = self.guard.as_ref()?;
         let page_size = guard.pagemap.page_size();
         let end = addr.checked_add(u64::try_from(len).ok()?)?;
@@ -179,21 +238,9 @@ impl ProcMem {
                 if blocks.len() >= 65_536 {
                     blocks.clear();
                 }
-                let base = block.saturating_mul(GUARD_BLOCK_PAGES);
-                let mut raw = vec![0u64; usize::try_from(GUARD_BLOCK_PAGES).ok()?];
-                // A failed pagemap read (hole, vvar) means "not swapped".
-                let _ = guard.pagemap.read_entries(base, &mut raw);
-                let mut bits = vec![0u64; usize::try_from(GUARD_BLOCK_PAGES / 64).ok()?];
-                for (i, e) in raw.iter().enumerate() {
-                    if e & SWAPPED_BIT != 0 {
-                        if let Some(w) = bits.get_mut(i / 64) {
-                            *w |= 1u64 << (i % 64);
-                        }
-                    }
-                }
-                blocks.insert(block, bits);
+                blocks.insert(block, Self::load_block(guard, block)?);
             }
-            let bits = blocks.get(&block)?;
+            let cached = blocks.get(&block)?;
             let block_last = block
                 .saturating_mul(GUARD_BLOCK_PAGES)
                 .saturating_add(GUARD_BLOCK_PAGES)
@@ -202,9 +249,19 @@ impl ProcMem {
             let mut p = page;
             while p <= block_last {
                 let idx = usize::try_from(p % GUARD_BLOCK_PAGES).ok()?;
-                let word = bits.get(idx / 64).copied().unwrap_or(0);
-                if word & (1u64 << (idx % 64)) != 0 {
-                    return Some(p.saturating_mul(page_size).max(addr));
+                let at = p.saturating_mul(page_size).max(addr);
+                if bit_set(&cached.swapped, idx) {
+                    return Some(ReadError::SwappedOut { addr: at });
+                }
+                if bit_set(&cached.absent, idx) {
+                    let mut now = [0u64; 1];
+                    let still_absent = guard.pagemap.read_entries(p, &mut now).is_ok()
+                        && now
+                            .first()
+                            .is_some_and(|e| e & (PRESENT_BIT | SWAPPED_BIT) == 0);
+                    if still_absent {
+                        return Some(ReadError::NotResident { addr: at });
+                    }
                 }
                 p = p.saturating_add(1);
             }
@@ -225,8 +282,8 @@ impl Memory for ProcMem {
         if end > i64::MAX as u64 {
             return Err(ReadError::Unmapped { addr });
         }
-        if let Some(bad) = self.first_swapped_page(addr, buf.len()) {
-            return Err(ReadError::SwappedOut { addr: bad });
+        if let Some(refusal) = self.first_unreadable_page(addr, buf.len()) {
+            return Err(refusal);
         }
         let mut done = 0usize;
         while done < buf.len() {
@@ -544,5 +601,23 @@ mod tests {
         assert!(b.read_u64(8).is_ok());
         assert_eq!(b.read_u64(16), Err(ReadError::BudgetExceeded));
         assert_eq!(b.bytes_read(), 16);
+    }
+
+    #[test]
+    fn untouched_pages_of_a_live_process_are_refused_until_touched() {
+        // Above glibc's largest dynamic mmap threshold, so the block is a
+        // fresh mapping that nothing has touched.
+        let mut region = std::hint::black_box(vec![0u8; 64 << 20]);
+        let mem = ProcMem::open(std::process::id()).unwrap();
+        let middle = region.as_ptr() as u64 + (32 << 20) + 0x2000;
+        let refused = mem.read_u64(middle).unwrap_err();
+        assert!(
+            matches!(refused, ReadError::NotResident { .. }),
+            "{refused:?}"
+        );
+        let off = (32 << 20) + 0x2000;
+        region[off] = 7;
+        std::hint::black_box(&region);
+        assert_eq!(mem.read_u64(middle).unwrap() & 0xff, 7);
     }
 }

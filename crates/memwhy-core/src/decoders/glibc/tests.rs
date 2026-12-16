@@ -1,4 +1,10 @@
 //! Tests of the whole glibc decoder on synthetic processes.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use super::testkit::{Item, Spec, SyntheticProcess, HEAP_START};
 use super::*;
@@ -21,9 +27,8 @@ fn check_exact(spec: &Spec) {
     // nor cached.
     assert_eq!(s.live_bytes, e.live_bytes, "live bytes");
     assert_eq!(s.live_blocks, e.live_blocks, "live blocks");
-    assert_eq!(
+    assert!(
         s.overhead_bytes >= p.tcache_chunks.len() as u64 * spec.tcache.chunk,
-        true,
         "overhead"
     );
     assert_eq!(s.cached_bytes, e.cached_bytes, "cached bytes");

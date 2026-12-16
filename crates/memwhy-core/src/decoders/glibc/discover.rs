@@ -115,7 +115,7 @@ fn read_arena(mem: &dyn Memory, addr: u64, l: &ArenaLayout, maps: &[Mapping]) ->
 
 /// Writable mappings that belong to one libc image, plus the zero-filled
 /// tail that follows it.
-fn data_mappings<'a>(maps: &'a [Mapping], start: u64, end: u64) -> Vec<&'a Mapping> {
+fn data_mappings(maps: &[Mapping], start: u64, end: u64) -> Vec<&Mapping> {
     let mut out: Vec<&Mapping> = maps
         .iter()
         .filter(|m| {
