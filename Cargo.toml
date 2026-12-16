@@ -49,5 +49,7 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 
+# The truth tests time memwhy on a 1 GB target, so debug builds are optimised.
 [profile.dev]
+opt-level = 2
 debug = "line-tables-only"

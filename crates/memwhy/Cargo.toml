@@ -17,6 +17,7 @@ path = "src/main.rs"
 [[test]]
 name = "truth"
 path = "../../tests/truth/harness.rs"
+harness = false
 
 [dependencies]
 memwhy-core.workspace = true
