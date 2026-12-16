@@ -79,9 +79,13 @@ fn version_at_least(v: Option<&str>, major: u32, minor: u32) -> bool {
     (a, b) >= (major, minor)
 }
 
-/// Walks a region up to `torn_retries` times and keeps the cleanest result.
+/// Walks a region again while the target may have changed under the walk,
+/// up to `torn_retries` times, and keeps the cleanest result. A walk that
+/// finds the same undecodable bytes twice with `top` unchanged is not racing
+/// with the target, so a third walk would only repeat it.
 fn walk_best(t: &Target, mem: &dyn Memory, region: &Region, top_addr: u64) -> (WalkResult, bool) {
     let mut best: Option<(WalkResult, bool)> = None;
+    let mut last_bad: Option<u64> = None;
     for _ in 0..=t.limits.torn_retries {
         let before = mem.read_u64(top_addr).ok();
         let top = region
@@ -92,13 +96,15 @@ fn walk_best(t: &Target, mem: &dyn Memory, region: &Region, top_addr: u64) -> (W
         let after = mem.read_u64(top_addr).ok();
         let torn = before != after;
         let score = result.bad_bytes + u64::from(torn);
+        let stable = !torn && last_bad == Some(result.bad_bytes);
+        last_bad = Some(result.bad_bytes);
         let better = best
             .as_ref()
             .is_none_or(|(b, bt)| score < b.bad_bytes + u64::from(*bt));
         if better {
             best = Some((result, torn));
         }
-        if score == 0 || t.limits.expired() {
+        if score == 0 || stable || t.limits.expired() {
             break;
         }
     }
@@ -172,7 +178,7 @@ fn decode(t: &Target) -> Result<Decoded, DecodeError> {
         .find(|l| l.kind == LibcKind::Glibc)
         .and_then(|l| l.version.clone());
     let heads = tcache_heads(&cache, &candidates);
-    let samples = link_samples(&cache, &found.arenas, &heads);
+    let samples = link_samples(&cache, &index, &found.arenas, &heads);
     let linking = detect_linking(
         &samples,
         &index,

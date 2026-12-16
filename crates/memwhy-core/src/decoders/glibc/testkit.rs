@@ -59,6 +59,12 @@ pub(super) struct ThreadSpec {
 pub(super) struct Spec {
     pub arena: ArenaLayout,
     pub tcache: TcacheLayout,
+    /// Extra bytes in the tcache structure's chunk: 0, or 16 when it was cut
+    /// from a free block that left less than a minimum chunk behind.
+    pub tcache_slack: u64,
+    /// The second fence post of an outgrown heap has size 16 instead of the 0
+    /// that glibc writes in thread heaps.
+    pub sized_second_fence: bool,
     pub safe_linking: bool,
     /// `sizeof(heap_info)`: 0x20 before glibc 2.35, 0x30 since.
     pub heap_info: u64,
@@ -79,6 +85,8 @@ impl Spec {
         Spec {
             arena: ARENA_V227,
             tcache: TCACHE_V226,
+            tcache_slack: 0,
+            sized_second_fence: false,
             safe_linking: true,
             heap_info: 0x30,
             main_items: vec![
@@ -194,6 +202,33 @@ fn put(mem: &mut FakeMemory, addr: u64, v: u64) {
 }
 
 impl SyntheticProcess {
+    /// Splits every mapping that is private read-write memory without a file
+    /// into one mapping per page, as repeated madvise calls on parts of a
+    /// heap would, so that most chunks straddle a boundary.
+    pub(super) fn split_heaps_into_pages(&mut self) {
+        let mut out = Vec::new();
+        for m in self.maps.drain(..) {
+            let splittable = m.perms.read
+                && m.perms.write
+                && !m.perms.shared
+                && matches!(m.path, MapPath::Heap | MapPath::Anonymous)
+                && m.end - m.start <= 0x40_0000;
+            if !splittable {
+                out.push(m);
+                continue;
+            }
+            let mut a = m.start;
+            while a < m.end {
+                let mut piece = m.clone();
+                piece.start = a;
+                piece.end = (a + 0x1000).min(m.end);
+                out.push(piece);
+                a += 0x1000;
+            }
+        }
+        self.maps = out;
+    }
+
     pub(super) fn target(&self) -> Target<'_> {
         Target {
             pid: 4242,
@@ -465,11 +500,12 @@ fn fill_heap(
     let _ = main;
     let mut a = heap.start;
     // First chunk: the tcache structure of the thread that created the heap.
-    write_chunk_header(mem, a, spec.tcache.chunk, true);
+    let struct_chunk = spec.tcache.chunk + spec.tcache_slack;
+    write_chunk_header(mem, a, struct_chunk, true);
     st.tcache_struct = Some(a + 16);
     tcache_chunks.push(a);
     expect.tcache_structs += 1;
-    a += spec.tcache.chunk;
+    a += struct_chunk;
     let mut prev_inuse = true;
     for item in items {
         match *item {
@@ -570,8 +606,9 @@ fn fill_old_heap(
         a += free_len;
     }
     write_chunk_header(mem, a, 16, false);
-    write_chunk_header(mem, a + 16, 16, true);
-    let _ = (spec, st);
+    let second = if spec.sized_second_fence { 16 } else { 0 };
+    write_chunk_header(mem, a + 16, second, true);
+    let _ = st;
 }
 
 fn write_tcache_struct(mem: &mut FakeMemory, spec: &Spec, st: &ArenaState) {

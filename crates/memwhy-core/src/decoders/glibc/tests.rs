@@ -50,6 +50,20 @@ fn glibc_226_layout_with_plain_pointers() {
 }
 
 #[test]
+fn a_tcache_structure_with_a_leftover_16_bytes_is_still_found() {
+    for spec in [Spec::small_main_heap(), Spec::small_main_heap().v242()] {
+        let spec = Spec {
+            tcache_slack: 16,
+            ..spec
+        };
+        let (p, d) = decode_spec(&spec);
+        assert_eq!(d.stats.cached_bytes, p.expect.cached_bytes);
+        assert_eq!(d.stats.live_bytes, p.expect.live_bytes);
+        assert!(d.stats.overhead_bytes >= spec.tcache.chunk + 16);
+    }
+}
+
+#[test]
 fn glibc_242_tcache_layout() {
     check_exact(&Spec::small_main_heap().v242());
 }
@@ -82,6 +96,39 @@ fn thread_arenas_and_older_heaps() {
         assert_eq!(d.stats.arenas.iter().map(|a| a.heaps).sum::<u32>(), 4);
         assert_eq!(p.thread_arenas.len(), 2);
         assert_eq!(p.region_starts.len(), 4);
+    }
+}
+
+#[test]
+fn both_kinds_of_second_fence_post_are_understood() {
+    for sized in [false, true] {
+        let spec = Spec {
+            sized_second_fence: sized,
+            ..Spec::small_main_heap().with_threads()
+        };
+        check_exact(&spec);
+    }
+}
+
+#[test]
+fn heaps_split_into_many_mappings_are_walked_as_one() {
+    for spec in [
+        Spec::small_main_heap().with_threads(),
+        Spec::small_main_heap().with_threads().v242(),
+    ] {
+        let mut p = SyntheticProcess::build(&spec);
+        p.split_heaps_into_pages();
+        assert!(p.maps.len() > 30, "{} mappings", p.maps.len());
+        let d = GlibcDecoder.decode(&p.target()).unwrap();
+        assert_eq!(d.stats.live_bytes, p.expect.live_bytes);
+        assert_eq!(d.stats.free_bytes, p.expect.free_bytes);
+        assert_eq!(d.stats.cached_bytes, p.expect.cached_bytes);
+        assert_eq!(d.stats.arenas.len(), 3);
+        assert_eq!(d.confidence, Confidence::Exact, "{:?}", d.notes);
+        assert!(
+            d.claims.iter().all(|c| c.kind != BucketKind::Unknown),
+            "undecoded bytes"
+        );
     }
 }
 

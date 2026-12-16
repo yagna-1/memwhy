@@ -103,6 +103,7 @@ pub(super) fn detect_linking(
 /// samples decide the linking style.
 pub(super) fn link_samples(
     mem: &dyn Memory,
+    index: &RegionIndex,
     arenas: &[Arena],
     tcache_heads: &[u64],
 ) -> Vec<(u64, u64)> {
@@ -114,7 +115,9 @@ pub(super) fn link_samples(
             }
         }
     }
-    for e in tcache_heads {
+    // Candidates include ordinary blocks that happen to have the size of a
+    // tcache structure, so only heads that point into a heap are read.
+    for e in tcache_heads.iter().filter(|e| index.contains(**e)) {
         if let Ok(raw) = mem.read_u64(*e) {
             out.push((*e, raw));
         }
@@ -187,6 +190,45 @@ impl ListWalk<'_> {
     }
 }
 
+impl ListWalk<'_> {
+    /// Like [`ListWalk::run`], but the head is read afresh on every attempt.
+    /// A running program pops and pushes at the head of a list, so a head read
+    /// earlier may be a chunk that has since been handed out and overwritten.
+    /// A list that hits an invalid entry is read again, and the longest clean
+    /// attempt is kept.
+    fn run_fresh(
+        &self,
+        read_head: &dyn Fn() -> Option<u64>,
+        expect: &dyn Fn(u64) -> bool,
+        user_ptrs: bool,
+        retries: u32,
+        scan: &mut CacheScan,
+        out: &mut Vec<Cached>,
+    ) {
+        let mut best: Option<(CacheScan, Vec<Cached>)> = None;
+        for _ in 0..=retries {
+            let Some(first) = read_head().filter(|h| *h != 0) else {
+                return;
+            };
+            let mut local = CacheScan::default();
+            let mut found = Vec::new();
+            self.run(first, expect, user_ptrs, &mut local, &mut found);
+            if local.rejected == 0 || local.truncated {
+                scan.truncated |= local.truncated;
+                out.extend(found);
+                return;
+            }
+            if best.as_ref().is_none_or(|(_, b)| found.len() > b.len()) {
+                best = Some((local, found));
+            }
+        }
+        if let Some((local, found)) = best {
+            scan.rejected += local.rejected;
+            out.extend(found);
+        }
+    }
+}
+
 /// Walks the fast bins of every arena.
 pub(super) fn scan_fastbins(
     t: &Target,
@@ -208,11 +250,28 @@ pub(super) fn scan_fastbins(
                 continue;
             }
             let want = MIN_CHUNK + 16 * i as u64;
+            let slot = a.addr + a.layout.fast + 8 * i as u64;
             let mut found = Vec::new();
-            walk.run(*head, &|s| s == want, false, scan, &mut found);
+            walk.run_fresh(
+                &|| mem.read_u64(slot).ok(),
+                &|s| s == want,
+                false,
+                t.limits.torn_retries,
+                scan,
+                &mut found,
+            );
             scan.fast.extend(found);
         }
     }
+}
+
+/// The tcache layout whose structure fits a chunk of `size`. A chunk carved
+/// out of a free block that leaves less than a minimum chunk behind keeps the
+/// remainder, so the structure's chunk may be 16 bytes larger than its size.
+pub(super) fn tcache_layout_for(size: u64) -> Option<&'static TcacheLayout> {
+    TCACHE_LAYOUTS
+        .iter()
+        .find(|l| size == l.chunk || size == l.chunk + 16)
 }
 
 /// Result of reading one tcache structure.
@@ -267,7 +326,7 @@ pub(super) fn first_chunks(regions: &[Region]) -> Vec<u64> {
 pub(super) fn tcache_heads(mem: &dyn Memory, candidates: &[(u64, u64)]) -> Vec<u64> {
     let mut out = Vec::new();
     for (chunk, size) in candidates {
-        let Some(l) = TCACHE_LAYOUTS.iter().find(|l| l.chunk == *size) else {
+        let Some(l) = tcache_layout_for(*size) else {
             continue;
         };
         if let Some(r) = read_tcache(mem, chunk + 16, l) {
@@ -294,7 +353,7 @@ pub(super) fn scan_tcaches(
         max_steps: t.limits.max_list_steps,
     };
     for (chunk, size) in candidates {
-        let Some(l) = TCACHE_LAYOUTS.iter().find(|l| l.chunk == *size) else {
+        let Some(l) = tcache_layout_for(*size) else {
             continue;
         };
         let Some(read) = read_tcache(mem, chunk + 16, l) else {
@@ -324,9 +383,17 @@ pub(super) fn scan_tcaches(
             addr: *chunk,
             size: *size,
         });
-        for (i, e) in read.heads {
+        for (i, _) in read.heads {
+            let slot = chunk + 16 + l.entries + 8 * i as u64;
             let mut found = Vec::new();
-            walk.run(e, &|s| tcache_bin_fits(i, s, l), true, scan, &mut found);
+            walk.run_fresh(
+                &|| mem.read_u64(slot).ok(),
+                &|s| tcache_bin_fits(i, s, l),
+                true,
+                t.limits.torn_retries,
+                scan,
+                &mut found,
+            );
             scan.tcache.extend(found);
         }
     }

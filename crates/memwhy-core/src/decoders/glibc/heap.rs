@@ -8,12 +8,13 @@
 
 use crate::decoder::{Claim, Target};
 use crate::model::BucketKind;
-use crate::proc::{Memory, MemoryExt};
+use crate::proc::{MapPath, Mapping, Memory, MemoryExt};
 
+use super::caches::tcache_layout_for;
 use super::discover::Arena;
 use super::layout::{
     align_up, chunk_size, size_class_index, word, CHUNK_ALIGN, FENCEPOST, HEAP_MAX_SIZE, MIN_CHUNK,
-    PREV_INUSE, SIZE_CLASSES, TCACHE_LAYOUTS,
+    PREV_INUSE, SIZE_CLASSES,
 };
 
 pub(super) const OWNER: &str = "glibc";
@@ -76,7 +77,7 @@ pub(super) fn regions_of(
             notes.push(format!("heap at {h:#x} is not mapped"));
             break;
         };
-        let end = (h + size).min(m.end);
+        let end = (h + size).min(merged_end(t, m, false));
         let start = if h == first_heap {
             align_up(arena.addr + arena.layout.size, CHUNK_ALIGN)
         } else {
@@ -100,6 +101,38 @@ pub(super) fn regions_of(
     out
 }
 
+/// Whether `next` carries on the heap that `m` belongs to. madvise, mlock,
+/// `PR_SET_VMA_ANON_NAME` and similar calls split one heap into several
+/// touching mappings that differ only in their flags, so a chunk can straddle
+/// the boundary. Only private read-write memory with no file behind it joins.
+fn continues(m: &Mapping, next: &Mapping, heap_only: bool) -> bool {
+    let plain = |x: &Mapping| x.perms.read && x.perms.write && !x.perms.exec && !x.perms.shared;
+    let kind_ok = if heap_only {
+        matches!(next.path, MapPath::Heap)
+    } else {
+        matches!(next.path, MapPath::Heap) || next.is_anonymous_like()
+    };
+    next.start == m.end && plain(m) && plain(next) && kind_ok
+}
+
+/// End of the run of touching mappings that starts with `m`.
+fn merged_end(t: &Target, m: &Mapping, heap_only: bool) -> u64 {
+    let first = t
+        .maps
+        .partition_point(|x| x.end <= m.start)
+        .saturating_add(1);
+    let mut end = m.end;
+    let mut last = m;
+    for next in t.maps.iter().skip(first).take(t.limits.max_mappings) {
+        if !continues(last, next, heap_only) {
+            break;
+        }
+        end = next.end;
+        last = next;
+    }
+    end
+}
+
 fn main_regions(
     t: &Target,
     index: usize,
@@ -108,21 +141,24 @@ fn main_regions(
     notes: &mut Vec<String>,
 ) -> Vec<Region> {
     let mut out = Vec::new();
-    for m in t
-        .maps
-        .iter()
-        .filter(|m| matches!(m.path, crate::proc::MapPath::Heap))
-    {
+    for m in t.maps.iter().filter(|m| matches!(m.path, MapPath::Heap)) {
         if taken.contains(&m.start) {
             continue;
         }
-        taken.push(m.start);
-        let top = (arena.top >= m.start && arena.top < m.end).then_some(arena.top);
+        let end = merged_end(t, m, true);
+        // Every piece of a split heap is covered by the first one's region.
+        taken.extend(
+            t.maps
+                .iter()
+                .filter(|x| matches!(x.path, MapPath::Heap) && x.start >= m.start && x.end <= end)
+                .map(|x| x.start),
+        );
+        let top = (arena.top >= m.start && arena.top < end).then_some(arena.top);
         out.push(Region {
             arena: index,
             base: m.start,
             start: m.start,
-            end: m.end,
+            end,
             top,
             main: true,
         });
@@ -136,11 +172,24 @@ fn main_regions(
                 notes.push(
                     "the main arena continues in an ordinary mapping instead of [heap]".to_string(),
                 );
+                // The top chunk's own size says where the arena ends, which
+                // keeps the region from swallowing a neighbouring mapping.
+                let own_end = t
+                    .mem
+                    .read_u64(arena.top + 8)
+                    .map(chunk_size)
+                    .ok()
+                    .and_then(|sz| arena.top.checked_add(sz));
+                let whole = merged_end(t, m, false);
+                let end = match own_end {
+                    Some(e) if e > arena.top && e <= whole => e,
+                    _ => whole,
+                };
                 out.push(Region {
                     arena: index,
                     base: m.start,
                     start: m.start,
-                    end: m.end,
+                    end,
                     top: Some(arena.top),
                     main: true,
                 });
@@ -248,7 +297,11 @@ impl<'a> Window<'a> {
         if addr >= self.base && addr + need as u64 <= win_end {
             return true;
         }
-        let continuing = addr >= self.base && addr.saturating_sub(win_end) < 32;
+        // A small hop past the end of the window is still the same walk. A
+        // hop longer than the window means the heap holds big blocks and the
+        // bytes in between need not be read.
+        let continuing = addr >= self.base
+            && addr.saturating_sub(win_end) <= u64::try_from(self.grow).unwrap_or(0);
         self.grow = if continuing {
             (self.grow.saturating_mul(2)).min(self.max)
         } else {
@@ -291,7 +344,6 @@ pub(super) fn walk_region(
     // The chunk whose in-use state is decided by the next header.
     let mut pending: Option<(u64, u64)> = None;
     let mut steps = 0u64;
-    let tcache_sizes: Vec<u64> = TCACHE_LAYOUTS.iter().map(|l| l.chunk).collect();
 
     macro_rules! settle {
         ($prev:expr, $used:expr) => {{
@@ -303,7 +355,7 @@ pub(super) fn walk_region(
                     c.blocks += 1;
                     c.bytes += ps;
                 }
-                if tcache_sizes.contains(&ps) {
+                if tcache_layout_for(ps).is_some() {
                     out.tcache_candidates.push((pa, ps));
                 }
             } else {
@@ -361,7 +413,12 @@ pub(super) fn walk_region(
         } else {
             None
         };
-        let size = field.map(chunk_size);
+        // The last 16 bytes of a thread heap that was outgrown hold a fence
+        // post whose size is zero.
+        let size = field.map(|f| match chunk_size(f) {
+            0 if end.saturating_sub(a) == FENCEPOST => FENCEPOST,
+            s => s,
+        });
         let valid = match (field, size) {
             (Some(_), Some(s)) => {
                 let straddles_top = top.is_some_and(|ta| a < ta && a.saturating_add(s) > ta);
