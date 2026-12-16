@@ -18,7 +18,7 @@ use crate::proc::{
 
 use super::layout::{
     align_up, ArenaLayout, TcacheLayout, ARENA_V226, ARENA_V227, HEAP_MAX_SIZE, IS_MMAPPED,
-    NFASTBINS, PREV_INUSE, TCACHE_V226, TCACHE_V242,
+    NFASTBINS, PREV_INUSE, TCACHE_V226, TCACHE_V230, TCACHE_V242,
 };
 
 pub(super) const LIBC_BASE: u64 = 0x7f00_0000_0000;
@@ -84,7 +84,7 @@ impl Spec {
     pub(super) fn small_main_heap() -> Spec {
         Spec {
             arena: ARENA_V227,
-            tcache: TCACHE_V226,
+            tcache: TCACHE_V230,
             tcache_slack: 0,
             sized_second_fence: false,
             safe_linking: true,
@@ -146,9 +146,19 @@ impl Spec {
     /// The glibc 2.26 layout: no `have_fastchunks`, plain pointers.
     pub(super) fn v226(mut self) -> Spec {
         self.arena = ARENA_V226;
+        self.tcache = TCACHE_V226;
         self.safe_linking = false;
         self.heap_info = 0x20;
         self.version = Some("2.26");
+        self
+    }
+
+    /// glibc 2.27 to 2.29: the arena of today, one-byte tcache counts, plain pointers.
+    pub(super) fn v228(mut self) -> Spec {
+        self.tcache = TCACHE_V226;
+        self.safe_linking = false;
+        self.heap_info = 0x20;
+        self.version = Some("2.28");
         self
     }
 
@@ -628,10 +638,17 @@ fn write_tcache_struct(mem: &mut FakeMemory, spec: &Spec, st: &ArenaState) {
         put(mem, user + l.entries + bin as u64 * 8, head);
         let n = entries.len() as u16;
         let value = match l.meaning {
-            super::layout::SlotMeaning::Count => n,
+            super::layout::SlotMeaning::Count | super::layout::SlotMeaning::Count8 => n,
             super::layout::SlotMeaning::SlotsLeft => TCACHE_COUNT.saturating_sub(n),
         };
-        let _ = mem.write(user + bin as u64 * 2, &value.to_le_bytes());
+        match l.meaning {
+            super::layout::SlotMeaning::Count8 => {
+                let _ = mem.write(user + bin as u64, &[value as u8]);
+            }
+            _ => {
+                let _ = mem.write(user + bin as u64 * 2, &value.to_le_bytes());
+            }
+        }
     }
 }
 

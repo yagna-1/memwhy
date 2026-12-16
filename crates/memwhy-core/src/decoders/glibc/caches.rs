@@ -290,9 +290,14 @@ fn read_tcache(mem: &dyn Memory, user: u64, l: &TcacheLayout) -> Option<TcacheRe
             heads.push((i, e));
         }
     }
-    let nums: Vec<u16> = (0..l.bins).map(|i| half(&buf, i as u64 * 2)).collect();
+    let nums: Vec<u16> = (0..l.bins)
+        .map(|i| match l.meaning {
+            SlotMeaning::Count8 => u16::from(buf.get(i).copied().unwrap_or(0)),
+            _ => half(&buf, i as u64 * 2),
+        })
+        .collect();
     let clean = match l.meaning {
-        SlotMeaning::Count => nums.iter().all(|n| *n == 0),
+        SlotMeaning::Count | SlotMeaning::Count8 => nums.iter().all(|n| *n == 0),
         SlotMeaning::SlotsLeft => {
             let first = nums.first().copied().unwrap_or(0);
             first != 0 && nums.iter().all(|n| *n == first)

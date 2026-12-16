@@ -64,6 +64,21 @@ fn a_tcache_structure_with_a_leftover_16_bytes_is_still_found() {
 }
 
 #[test]
+fn glibc_228_has_one_byte_tcache_counts_and_a_smaller_structure() {
+    let spec = Spec::small_main_heap().with_threads().v228();
+    assert_eq!(spec.tcache.chunk, 0x250);
+    check_exact(&spec);
+    // The same structure found when it sits in a shared arena, 16 bytes larger.
+    let slack = Spec {
+        tcache_slack: 16,
+        ..spec
+    };
+    let (p, d) = decode_spec(&slack);
+    assert_eq!(d.stats.cached_bytes, p.expect.cached_bytes);
+    assert_eq!(d.stats.live_bytes, p.expect.live_bytes);
+}
+
+#[test]
 fn glibc_242_tcache_layout() {
     check_exact(&Spec::small_main_heap().v242());
 }

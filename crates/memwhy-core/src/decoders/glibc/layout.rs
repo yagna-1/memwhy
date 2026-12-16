@@ -69,8 +69,10 @@ pub(super) const ARENA_LAYOUTS: [ArenaLayout; 2] = [ARENA_V227, ARENA_V226];
 /// How the per-bin number in a tcache structure is to be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SlotMeaning {
-    /// Number of entries stored (glibc 2.26 to 2.41).
+    /// Number of entries stored, in 16 bits (glibc 2.30 to 2.41).
     Count,
+    /// Number of entries stored, in 8 bits (glibc 2.26 to 2.29).
+    Count8,
     /// Number of free slots left (glibc 2.42 and later).
     SlotsLeft,
 }
@@ -80,18 +82,26 @@ pub(super) enum SlotMeaning {
 pub(super) struct TcacheLayout {
     /// Number of bins.
     pub bins: usize,
-    /// Offset of the `entries` array (after the 16-bit numbers).
+    /// Offset of the `entries` array (after the per-bin numbers).
     pub entries: u64,
     /// Size of the structure in bytes.
     pub bytes: usize,
     /// Size of the malloc chunk that holds it.
     pub chunk: u64,
-    /// What the 16-bit numbers mean.
+    /// What the per-bin numbers mean and how wide they are.
     pub meaning: SlotMeaning,
 }
 
-/// 64 bins and counts: glibc 2.26 to 2.41.
+/// 64 bins and one-byte counts: glibc 2.26 to 2.29.
 pub(super) const TCACHE_V226: TcacheLayout = TcacheLayout {
+    bins: 64,
+    entries: 64,
+    bytes: 576,
+    chunk: 0x250,
+    meaning: SlotMeaning::Count8,
+};
+/// 64 bins and counts: glibc 2.30 to 2.41.
+pub(super) const TCACHE_V230: TcacheLayout = TcacheLayout {
     bins: 64,
     entries: 128,
     bytes: 640,
@@ -107,7 +117,7 @@ pub(super) const TCACHE_V242: TcacheLayout = TcacheLayout {
     meaning: SlotMeaning::SlotsLeft,
 };
 /// Candidates in the order they are tried.
-pub(super) const TCACHE_LAYOUTS: [TcacheLayout; 2] = [TCACHE_V226, TCACHE_V242];
+pub(super) const TCACHE_LAYOUTS: [TcacheLayout; 3] = [TCACHE_V226, TCACHE_V230, TCACHE_V242];
 
 /// Rounds up to a multiple of a power of two.
 pub(super) fn align_up(x: u64, align: u64) -> u64 {
@@ -208,7 +218,12 @@ mod tests {
         for l in TCACHE_LAYOUTS {
             let want = (l.bytes as u64 + 8 + 15) & !15;
             assert_eq!(l.chunk, want, "{l:?}");
-            assert_eq!(l.entries as usize, (l.bins * 2).next_multiple_of(8));
+            let width = if l.meaning == SlotMeaning::Count8 {
+                1
+            } else {
+                2
+            };
+            assert_eq!(l.entries as usize, (l.bins * width).next_multiple_of(8));
         }
     }
 
