@@ -1,0 +1,30 @@
+name: New allocator or runtime
+description: Ask for support for an allocator or language runtime
+labels: [decoder]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Allocator or runtime and versions
+      placeholder: "for example Lua 5.4, or jemalloc 5.3"
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Where it shows up
+      description: What memwhy reports today for a process that uses it (`memwhy --json`, redacted, because it contains the command line and paths).
+    validations:
+      required: true
+  - type: textarea
+    id: truth
+    attributes:
+      label: How the program can count its own memory
+      description: A statistics call or a debug dump that gives an independent number to test against. Decoders are only accepted with one.
+    validations:
+      required: true
+  - type: dropdown
+    id: help
+    attributes:
+      label: Would you work on it?
+      options: [Yes, Maybe with guidance, No]

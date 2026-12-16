@@ -1,0 +1,15 @@
+# Only the workspace manifests, crates/ and tests/ reach the build.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!tests
+!LICENSE-MIT
+!LICENSE-APACHE
+
+# Even inside those folders, never send build output or editor leftovers.
+**/target
+**/*.o
+**/__pycache__
+**/.git
+**/*.swp

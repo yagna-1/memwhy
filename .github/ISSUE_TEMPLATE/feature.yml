@@ -1,0 +1,19 @@
+name: Feature
+description: Suggest a change to what memwhy does or shows
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The question you could not answer
+      description: memwhy answers "why is this process using so much memory". Describe what you wanted to know.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like instead
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do today

@@ -1,0 +1,120 @@
+name: Public cases
+
+# The ten public memory cases (tests/cases) take a few minutes each and
+# download packages, so they do not run on every push. They run every week
+# and whenever someone asks.
+on:
+  schedule:
+    - cron: "17 3 * * 1" # Mondays, 03:17 UTC
+  workflow_dispatch:
+    inputs:
+      tools:
+        description: "Also run gdb, py-spy, memray and the other tools the cases compare against"
+        type: boolean
+        default: true
+      cases:
+        description: "Comma separated subset, for example 01,05 (empty runs all ten)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cases-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  cases:
+    name: ten cases on ubuntu-24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install what the cases and the comparison tools need
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gdb gcc libc6-dev
+      - name: Build memwhy
+        run: cargo build --release --locked -p memwhy
+
+      # tests/cases/run.py is not on every branch yet; say so instead of
+      # failing with a confusing error.
+      - name: Check the runner is present
+        id: present
+        run: |
+          if [ -f tests/cases/run.py ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::tests/cases/run.py is not in this checkout, so the ten cases were NOT run"
+            echo "### Public cases: not run, tests/cases/run.py is not present" >> "$GITHUB_STEP_SUMMARY"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Root, because memwhy reads processes it did not start (Yama
+      # ptrace_scope is 1 on these runners) and case 10 creates a cgroup.
+      # The memwhy build is already done, so root runs the finished binary and
+      # the cases' own builds, which go to a work folder under RUNNER_TEMP.
+      # `sudo -E` keeps variables such as CARGO_HOME and RUSTUP_HOME; PATH is
+      # passed explicitly because sudo's secure_path would drop cargo.
+      - name: Run the cases
+        if: steps.present.outputs.found == 'true'
+        env:
+          RUN_TOOLS: ${{ github.event_name != 'workflow_dispatch' || inputs.tools }}
+          RUN_CASES: ${{ inputs.cases }}
+        run: |
+          args=(--memwhy "$PWD/target/release/memwhy" --work "$RUNNER_TEMP/cases" --out "$RUNNER_TEMP/cases-results.json")
+          if [ "$RUN_TOOLS" = "true" ]; then
+            args+=(--tools)
+          fi
+          if [ -n "$RUN_CASES" ]; then
+            args+=(--cases "$RUN_CASES")
+          fi
+          sudo -E env "PATH=$PATH" python3 tests/cases/run.py "${args[@]}" | tee "$RUNNER_TEMP/cases.txt"
+
+      - name: Summary and pass mark
+        if: always() && steps.present.outputs.found == 'true'
+        env:
+          RUN_CASES: ${{ inputs.cases }}
+        run: |
+          [ -f "$RUNNER_TEMP/cases-results.json" ] || { echo "::error::the runner wrote no results"; exit 1; }
+          {
+            echo "### Public cases"
+            echo '```'
+            tail -n 40 "$RUNNER_TEMP/cases.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq '.summary' "$RUNNER_TEMP/cases-results.json"
+          # A subset can never meet the mark of 8 of 10.
+          if [ -z "$RUN_CASES" ]; then
+            jq -e '.summary.pass_mark_met == true' "$RUNNER_TEMP/cases-results.json" >/dev/null \
+              || { echo "::error::the pass mark (8 of 10 explained, 3 causes named) was not met"; exit 1; }
+          fi
+
+      - name: Keep the results
+        if: always() && steps.present.outputs.found == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cases-results
+          path: |
+            ${{ runner.temp }}/cases-results.json
+            ${{ runner.temp }}/cases.txt
+          retention-days: 30
+          if-no-files-found: warn
