@@ -10,6 +10,7 @@
 # (for example glibc-2.35), each with lib/ and include/. The system glibc is
 # always included as the last column. MEMWHY_TRUTH_RUNS sets how many random
 # runs each column makes (default 10 here, 40 in the plain truth test).
+# A star after a number marks a known miss: the case is reported, not failed.
 set -u
 
 lab="${MEMWHY_GLIBC_LAB:-}"
@@ -53,7 +54,7 @@ for dir in "${versions[@]}"; do
     [ "$rc" -ne 0 ] && status=1
     printf '%s\n' "$out" | grep -E '^(PASS|FAIL|SKIP)' >&2
     printf '%s\n' "$out" | awk -F'\t' -v col="$label" '
-        $1 == "ROW" { printf "%s\t%s\t%.2f%%\n", $3, col, $6 }' >> "$work/cells"
+        $1 == "ROW" { printf "%s\t%s\t%.2f%%%s\n", $3, col, $6, ($7 == 1 ? "*" : "") }' >> "$work/cells"
     printf '%s\n' "$out" | sed -n 's/^FAIL \([^:]*\):.*/\1/p' |
         awk -v col="$label" '{ printf "%s\t%s\tFAIL\n", $0, col }' >> "$work/cells"
     columns+=("$label")

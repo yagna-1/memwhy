@@ -1,6 +1,4 @@
-//! `/proc/PID/status`, `/proc/PID/smaps_rollup` and `/proc/PID/cmdline`.
-
-use std::collections::HashMap;
+//! `/proc/PID/status` and `/proc/PID/cmdline`.
 
 use crate::error::ProcError;
 
@@ -129,44 +127,6 @@ pub fn parse_status(text: &str) -> Result<Status, ProcError> {
     Ok(s)
 }
 
-/// Totals from `/proc/PID/smaps_rollup`, in bytes. The kernel computes these
-/// itself, so they are the independent check on memwhy's own page counting.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Rollup {
-    /// `Rss`.
-    pub rss: u64,
-    /// `Pss`.
-    pub pss: u64,
-    /// `Swap`.
-    pub swap: u64,
-    /// `Anonymous`.
-    pub anonymous: u64,
-    /// `Private_Dirty`.
-    pub private_dirty: u64,
-    /// `Shared_Clean`.
-    pub shared_clean: u64,
-}
-
-/// Parses `/proc/PID/smaps_rollup`.
-pub fn parse_rollup(text: &str) -> Rollup {
-    let fields: HashMap<&str, u64> = text
-        .lines()
-        .filter_map(|l| {
-            let (k, v) = l.split_once(':')?;
-            Some((k, kb(v)?))
-        })
-        .collect();
-    let get = |k: &str| fields.get(k).copied().unwrap_or(0);
-    Rollup {
-        rss: get("Rss"),
-        pss: get("Pss"),
-        swap: get("Swap"),
-        anonymous: get("Anonymous"),
-        private_dirty: get("Private_Dirty"),
-        shared_clean: get("Shared_Clean"),
-    }
-}
-
 /// Splits `/proc/PID/cmdline` into arguments. At most 64 arguments of 256
 /// characters each are kept; the rest is cut, since this is only for display.
 pub fn parse_cmdline(raw: &[u8]) -> Vec<String> {
@@ -217,9 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_rollup_and_cmdline() {
-        let r = parse_rollup("Rss:   100 kB\nPss:    50 kB\nSwap:   4 kB\nbad line\n");
-        assert_eq!((r.rss, r.pss, r.swap), (102400, 51200, 4096));
+    fn parses_cmdline() {
         assert_eq!(parse_cmdline(b"a\0b c\0\0d"), vec!["a", "b c", "d"]);
         assert!(parse_cmdline(b"").is_empty());
     }

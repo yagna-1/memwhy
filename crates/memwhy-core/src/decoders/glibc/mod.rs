@@ -79,6 +79,9 @@ fn version_at_least(v: Option<&str>, major: u32, minor: u32) -> bool {
     (a, b) >= (major, minor)
 }
 
+/// Extra discovery attempts.
+const DISCOVERY_RETRIES: u32 = 2;
+
 /// Differences below this between what an arena owns and what was found are
 /// rounding to pages, not missing mappings.
 const MISSING_SLACK: u64 = 64 << 10;
@@ -120,7 +123,16 @@ fn walk_best(t: &Target, mem: &dyn Memory, region: &Region, top_addr: u64) -> (W
 }
 
 fn decode(t: &Target) -> Result<Decoded, DecodeError> {
-    let found = discover(t, t.mem);
+    // Discovery reads a handful of words that a running program may change
+    // under the read, so it is repeated and the attempt that found the most
+    // arenas is kept.
+    let mut found = discover(t, t.mem);
+    for _ in 0..DISCOVERY_RETRIES {
+        let again = discover(t, t.mem);
+        if again.arenas.len() > found.arenas.len() {
+            found = again;
+        }
+    }
     if found.arenas.is_empty() {
         let why = if found.notes.is_empty() {
             "no glibc malloc arena was found in this process".to_string()

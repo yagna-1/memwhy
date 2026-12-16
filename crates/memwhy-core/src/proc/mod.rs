@@ -12,7 +12,7 @@ pub use exe::{Arch, ExeInfo, ImageInfo, LibcInfo, LibcKind, LinkKind};
 pub use maps::{parse_maps, MapPath, Mapping, Perms};
 pub use mem::{BudgetedMemory, CachedMemory, FakeMemory, Memory, MemoryExt, ProcMem, ReadError};
 pub use pagemap::{FakePageMap, PageMap, ProcPagemap, PRESENT_BIT, SWAPPED_BIT};
-pub use status::{parse_cmdline, parse_rollup, parse_status, ProcState, Rollup, Status};
+pub use status::{parse_cmdline, parse_status, ProcState, Status};
 
 use crate::error::ProcError;
 use crate::limits::Limits;
@@ -30,8 +30,6 @@ pub struct LiveProcess {
     pub maps: Vec<Mapping>,
     /// Executable and libc facts.
     pub exe: ExeInfo,
-    /// `/proc/PID/smaps_rollup`, when the kernel has it.
-    pub rollup: Option<Rollup>,
     /// The page table.
     pub pagemap: ProcPagemap,
     /// Process memory, or why it could not be opened. Without it memwhy
@@ -60,9 +58,6 @@ impl LiveProcess {
             .map_err(|e| ProcError::from_io(pid, "pagemap", &pagemap_path, e))?;
         let mem = ProcMem::open(pid).map_err(|e| ReadError::from_io(0, &e));
         let exe = ExeInfo::probe(pid, &maps);
-        let rollup = fs::read_to_string(format!("/proc/{pid}/smaps_rollup"))
-            .ok()
-            .map(|t| parse_rollup(&t));
         let cmdline = fs::read(format!("/proc/{pid}/cmdline"))
             .map(|raw| parse_cmdline(&raw))
             .unwrap_or_default();
@@ -72,7 +67,6 @@ impl LiveProcess {
             cmdline,
             maps,
             exe,
-            rollup,
             pagemap,
             mem,
         })

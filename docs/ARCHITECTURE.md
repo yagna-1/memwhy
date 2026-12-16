@@ -12,7 +12,7 @@ memwhy explains where the resident memory of a live Linux process went. It reads
 
 `inspect(pid, options)` in `memwhy-core/src/inspect.rs`:
 
-1. `proc::LiveProcess::open` reads `status`, `maps`, `smaps_rollup`, `cmdline`, opens
+1. `proc::LiveProcess::open` reads `status`, `maps`, `cmdline`, opens
    `pagemap` and `mem`, and probes the executable and its libraries (ELF build id,
    symbols, libc version). A kernel thread or a zombie is refused with a clear error.
    If only `mem` is refused (Yama `ptrace_scope`, missing capability) the run goes on
@@ -26,6 +26,10 @@ memwhy explains where the resident memory of a live Linux process went. It reads
 4. The report is built. The buckets add up to the resident bytes exactly. This is
    checked on every run, in release builds too, and a mismatch is an error and not a
    silent rounding.
+
+`smaps_rollup` is deliberately not read: the kernel walks every page table under the
+address-space lock to produce it, which stalls the target's own `mmap` calls for
+milliseconds on a large process. The resident total is cross-checked against `VmRSS`.
 
 Swapped pages are reported separately and never added to the resident total.
 

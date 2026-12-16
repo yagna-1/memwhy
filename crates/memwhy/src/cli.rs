@@ -12,7 +12,7 @@ Exit codes:
   5  the name matches several processes; the matches are listed
   6  the process has no memory to explain (kernel thread or zombie)
 
-memwhy only reads /proc/PID/{maps,smaps_rollup,pagemap,mem,status}. It never
+memwhy only reads /proc/PID/{maps,pagemap,mem,status,cmdline}. It never
 stops, signals or attaches to the process.";
 
 /// Explains why a Linux process is using so much memory.

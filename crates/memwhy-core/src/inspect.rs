@@ -14,7 +14,7 @@ use crate::model::{
     LibcReport, MappingUsage, OwnerShare, ProcessInfo, Report, SCHEMA_VERSION,
 };
 use crate::proc::{
-    Arch, BudgetedMemory, ExeInfo, LibcKind, LiveProcess, Mapping, Memory, PageMap, Rollup, Status,
+    Arch, BudgetedMemory, ExeInfo, LibcKind, LiveProcess, Mapping, Memory, PageMap, Status,
 };
 
 /// Resident bytes below which an allocator that is present counts as idle.
@@ -53,8 +53,6 @@ pub struct AnalysisInput<'a> {
     pub maps: &'a [Mapping],
     /// Executable and libc facts.
     pub exe: &'a ExeInfo,
-    /// Kernel's own totals, for comparison.
-    pub rollup: Option<&'a Rollup>,
     /// Process memory, when it could be opened.
     pub mem: Option<&'a dyn Memory>,
     /// Why memory could not be opened, in plain words.
@@ -91,7 +89,6 @@ pub fn inspect_with(
         cmdline: &proc.cmdline,
         maps: &proc.maps,
         exe: &proc.exe,
-        rollup: proc.rollup.as_ref(),
         mem,
         mem_problem: problem,
         pagemap: &proc.pagemap,
@@ -281,7 +278,7 @@ pub fn analyze(
         } else {
             explained as f64 / acc.rss_bytes as f64
         },
-        kernel_rss_bytes: input.rollup.map(|r| r.rss).or(input.status.vm_rss),
+        kernel_rss_bytes: input.status.vm_rss,
         memory_readable: input.mem.is_some(),
         decoders: runs,
         bytes_read: budget.as_ref().map_or(0, BudgetedMemory::bytes_read),

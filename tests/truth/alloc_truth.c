@@ -19,11 +19,11 @@
  *            makes the kernel split heaps into many touching mappings
  *
  * Standard output: "ready" when the setup is done. Then SIGUSR2 prints
- * "live BYTES gap NANOSECONDS" and SIGUSR1 runs malloc_trim and prints
- * "trimmed". The gap is the longest sleep overrun of a 1 ms ticker thread
- * since the last SIGUSR2, which shows whether anything stalled the process.
- * The ticker maps and unmaps a page on every tick, so the gap includes time
- * spent waiting for the address-space lock.
+ * "live BYTES gap NANOSECONDS mean NANOSECONDS" and SIGUSR1 runs malloc_trim
+ * and prints "trimmed". A 1 ms ticker thread maps, touches and unmaps one page
+ * per tick; gap is the longest and mean the average time that took since the
+ * last SIGUSR2, which shows whether anything held the address-space lock of
+ * the process.
  */
 #define _GNU_SOURCE
 #include <malloc.h>
@@ -40,6 +40,8 @@
 
 static atomic_long live;
 static atomic_long max_gap_ns;
+static atomic_long sum_gap_ns;
+static atomic_long ticks;
 static atomic_int setup_done;
 static volatile int running = 1;
 static int keep_percent, busy, threads, blocks, max_size, big, advise;
@@ -67,10 +69,10 @@ static void give(void *p)
 	free(p);
 }
 
-static void say(const char *fmt, long a, long b)
+static void say(const char *fmt, long a, long b, long c)
 {
-	char buf[96];
-	int n = snprintf(buf, sizeof buf, fmt, a, b);
+	char buf[128];
+	int n = snprintf(buf, sizeof buf, fmt, a, b, c);
 	if (n > 0 && write(1, buf, (size_t)n) < 0)
 		_exit(71);
 }
@@ -130,11 +132,13 @@ static void *ticker(void *arg)
 	(void)arg;
 	struct timespec nap = {0, 1000000}, a, b;
 	for (;;) {
-		clock_gettime(CLOCK_MONOTONIC, &a);
 		nanosleep(&nap, NULL);
 		/* Mapping, touching and unmapping a page takes the address-space
-		 * lock for writing and faults a page in, so the gap grows if anything
-		 * holds that lock for long, such as a reader of this process. */
+		 * lock for writing and faults a page in, so this section takes
+		 * longer if anything holds the lock for long, such as a reader of
+		 * this process. Only the section is timed, so that waiting for a
+		 * CPU does not count as a stall caused by a reader. */
+		clock_gettime(CLOCK_MONOTONIC, &a);
 		void *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
 				  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 		if (page != MAP_FAILED) {
@@ -142,7 +146,9 @@ static void *ticker(void *arg)
 			munmap(page, 4096);
 		}
 		clock_gettime(CLOCK_MONOTONIC, &b);
-		long gap = (b.tv_sec - a.tv_sec) * 1000000000L + (b.tv_nsec - a.tv_nsec) - 1000000L;
+		long gap = (b.tv_sec - a.tv_sec) * 1000000000L + (b.tv_nsec - a.tv_nsec);
+		atomic_fetch_add(&sum_gap_ns, gap);
+		atomic_fetch_add(&ticks, 1);
 		long seen = atomic_load(&max_gap_ns);
 		while (gap > seen && !atomic_compare_exchange_weak(&max_gap_ns, &seen, gap))
 			;
@@ -161,7 +167,10 @@ static void on_trim(int sig)
 static void on_show(int sig)
 {
 	(void)sig;
-	say("live %ld gap %ld\n", atomic_load(&live), atomic_exchange(&max_gap_ns, 0));
+	long n = atomic_exchange(&ticks, 0);
+	long sum = atomic_exchange(&sum_gap_ns, 0);
+	say("live %ld gap %ld mean %ld\n", atomic_load(&live),
+	    atomic_exchange(&max_gap_ns, 0), n ? sum / n : 0);
 }
 
 int main(int argc, char **argv)

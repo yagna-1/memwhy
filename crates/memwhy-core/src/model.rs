@@ -328,7 +328,7 @@ pub struct Coverage {
     pub unknown_bytes: u64,
     /// `explained_bytes / rss_bytes`, 1.0 when the process has no resident memory.
     pub explained_ratio: f64,
-    /// `Rss` that the kernel reports in `smaps_rollup`, for comparison.
+    /// `VmRSS` that the kernel reports in `status`, for comparison.
     pub kernel_rss_bytes: Option<u64>,
     /// Process memory could be opened, so allocators could be decoded.
     pub memory_readable: bool,

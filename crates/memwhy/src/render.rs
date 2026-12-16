@@ -197,9 +197,13 @@ pub fn render(r: &Report, style: &Style) -> String {
         }
     }
     if any_mark {
-        out.push_str(
-            &p.dim("  ~ estimated, ? not explained; everything else is counted exactly\n"),
-        );
+        out.push_str(&p.dim(&wrap_text(
+            "~ estimated, ? not explained; everything else is counted exactly",
+            style.width,
+            "  ",
+            "  ",
+        )));
+        out.push('\n');
     }
 
     for a in &r.allocators {
@@ -302,9 +306,13 @@ fn allocator_section(p: &Paint, style: &Style, a: &AllocatorReport) -> String {
             count_label(u64::from(heaps), "heap", "heaps")
         )));
     }
-    out.push_str(
-        &p.dim("  Sizes above count everything the allocator manages, resident or not.\n"),
-    );
+    out.push_str(&p.dim(&wrap_text(
+        "Sizes above count everything the allocator manages, resident or not.",
+        style.width,
+        "  ",
+        "  ",
+    )));
+    out.push('\n');
     if a.reclaimable_bytes > 0 {
         let how = if a.name == "glibc" {
             " (malloc_trim(0))"
