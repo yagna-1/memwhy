@@ -1,0 +1,42 @@
+name: Wrong or unexplained number
+description: memwhy reported a number that does not match what you know, or could not explain memory it should
+labels: [accuracy]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Read this before you paste anything.** The output of `memwhy --json` contains the target's command line
+        (which may hold passwords or tokens), the paths of its executable and libraries, the cgroup path and its user id.
+        Remove or replace anything private. If you cannot share the output, say so and describe the program instead.
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and how you know
+      description: Your own count, a runtime's statistics, `malloc_info`, `/proc` values. A number without a source is hard to act on.
+    validations:
+      required: true
+  - type: textarea
+    id: json
+    attributes:
+      label: Output of `memwhy --json PID` (redacted)
+      render: json
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: memwhy version
+      placeholder: "output of memwhy --version"
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: Kernel (`uname -r`), distribution, C library version, container runtime if any, and the language or runtime of the target.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: A program that shows it, if you have one

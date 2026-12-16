@@ -1,0 +1,367 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Nothing in this file needs more than read access to the repository. Jobs that
+# need less or more say so themselves.
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request makes the older run
+# pointless, so cancel it.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# bash with -eo pipefail, so a failing cargo before a pipe is not hidden.
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  # Incremental builds only make the cache bigger on a machine that builds once.
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  RUST_BACKTRACE: "1"
+
+# Every third-party action is pinned to a full commit SHA; the comment says
+# which release that is. Dependabot (github-actions ecosystem) moves both.
+#
+# Rust comes from rustup, which is installed on GitHub-hosted runners, so no
+# toolchain action is needed.
+
+jobs:
+  lint:
+    name: fmt and clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  scripts:
+    name: shell scripts and workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # shellcheck is preinstalled on the runner image.
+      - run: shellcheck -s sh scripts/install.sh scripts/ci/*.sh
+      - name: actionlint
+        run: |
+          python3 -m pip install --user actionlint-py==1.7.12.25
+          "$HOME/.local/bin/actionlint"
+      - name: Installer against a fake release
+        run: python3 -I scripts/ci/test_install.py
+      - name: Changelog has notes for the version in Cargo.toml
+        run: |
+          v=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "memwhy") | .version')
+          scripts/ci/changelog-section.sh "$v" > /dev/null
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          # The truth harness is written for x86-64 and prints SKIP elsewhere,
+          # so on arm only the unit tests and the smoke check run.
+          - os: ubuntu-22.04
+            truth: true
+          - os: ubuntu-24.04
+            truth: true
+          - os: ubuntu-24.04-arm
+            truth: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Without privileges. This is how a developer runs `cargo test`: the
+      # truth harness cannot read its own targets under Yama (it starts memwhy
+      # beside them, not above them) and prints SKIP, which is fine here and
+      # is not fine in the privileged step below.
+      - name: Unit and integration tests
+        run: cargo test --workspace --locked
+
+      - name: Build the binary and the truth harness
+        run: |
+          cargo build --release --locked -p memwhy
+          cargo test --release --locked -p memwhy --test truth --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "truth" and (.target.kind | index("test")) and .executable != null) | .executable' \
+            > "$RUNNER_TEMP/truth-exe"
+          test -s "$RUNNER_TEMP/truth-exe"
+
+      # memwhy reads other processes' memory. Yama's ptrace_scope is 1 on
+      # these runners, so it needs root, exactly as the README tells users:
+      # `sudo memwhy PID`. Everything is built before this point, so sudo only
+      # runs the finished binaries and no build output ends up owned by root.
+      - name: Smoke check under sudo
+        run: scripts/ci/smoke.sh sudo "$PWD/target/release/memwhy"
+
+      - name: Truth tests under sudo
+        if: matrix.truth
+        run: |
+          exe=$(cat "$RUNNER_TEMP/truth-exe")
+          sudo env MEMWHY_BIN="$PWD/target/release/memwhy" "$exe" | tee "$RUNNER_TEMP/truth.log"
+          # The harness exits 0 after printing SKIP when it cannot read the
+          # target or has no gcc. Here that would be a green run that tested
+          # nothing, so it is an error.
+          if grep -q '^SKIP' "$RUNNER_TEMP/truth.log"; then
+            echo "::error::the truth harness skipped itself"
+            exit 1
+          fi
+          grep -q '^PASS' "$RUNNER_TEMP/truth.log"
+
+  msrv:
+    name: MSRV 1.85
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.85
+        run: |
+          rustup toolchain install 1.85 --profile minimal --no-self-update
+          rustup default 1.85
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Checks tests and examples too, so a dev-dependency that needs a newer
+      # compiler is found here and not by a contributor.
+      - run: cargo check --workspace --all-targets --locked
+
+  # The distro matrix builds once and runs the result in other userlands. The
+  # release binary is static musl, so the same file is what users run on any
+  # of them; the glibc under test is the one the truth programs are built with.
+  build-static:
+    name: build static binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust and the musl target
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: musl
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build memwhy and the truth harness
+        run: |
+          target=x86_64-unknown-linux-musl
+          cargo build --release --locked --target "$target" -p memwhy
+          mkdir -p dist
+          cp "target/$target/release/memwhy" dist/memwhy
+          # The harness is a static binary too, so one build runs on every
+          # distro. It finds alloc_truth.c at the path it was built in, so the
+          # distro jobs mount the checkout at that same path.
+          cargo test --release --locked --target "$target" -p memwhy --test truth --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "truth" and (.target.kind | index("test")) and .executable != null) | .executable' \
+            > exe-path
+          cp "$(cat exe-path)" dist/truth
+      - name: Check the binary is really static
+        run: |
+          for f in dist/memwhy dist/truth; do
+            file "$f"
+            file "$f" | grep -Eq 'statically linked|static-pie linked' || { echo "::error::$f is not static"; exit 1; }
+          done
+      # tar keeps the execute bit, which upload-artifact does not.
+      - run: tar -cf dist.tar -C dist memwhy truth
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: static-dist
+          path: dist.tar
+          retention-days: 3
+          if-no-files-found: error
+
+  distros:
+    name: truth tests on ${{ matrix.image }}
+    needs: build-static
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:11 # glibc 2.31
+            mode: truth
+          - image: debian:12 # glibc 2.36
+            mode: truth
+          - image: rockylinux:8 # glibc 2.28, the oldest the design promises
+            mode: truth
+          - image: rockylinux:9 # glibc 2.34
+            mode: truth
+          - image: fedora:latest
+            mode: truth
+          # musl: the truth program is glibc-only (malloc_trim), so this one
+          # runs the smoke check on a musl userland and nothing more.
+          - image: alpine:latest
+            mode: smoke
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: static-dist
+          path: ${{ runner.temp }}/artifact
+      - name: Unpack
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          tar -xf "$RUNNER_TEMP/artifact/dist.tar" -C "$RUNNER_TEMP/dist"
+      # `docker run` rather than a job-level `container:` because the actions
+      # above need a glibc userland with Node, which alpine and old rocky do
+      # not have. The container is root with only SYS_PTRACE added: that is
+      # what docs/kubernetes.md tells users to give it, so CI tests the same
+      # recipe. Default seccomp and AppArmor stay on.
+      - name: Run in ${{ matrix.image }}
+        run: |
+          docker run --rm \
+            --cap-add SYS_PTRACE \
+            --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" \
+            --volume "$RUNNER_TEMP/dist:/dist:ro" \
+            --workdir "$GITHUB_WORKSPACE" \
+            "${{ matrix.image }}" \
+            sh scripts/ci/distro-test.sh /dist "${{ matrix.mode }}"
+
+  python:
+    name: CPython ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: py
+        with:
+          python-version: ${{ matrix.python }}
+          update-environment: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: python
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # tests/truth/python_matrix.sh compares the CPython decoder with
+      # sys._debugmallocstats(). It belongs to the CPython work and may not be
+      # in this checkout yet; say so loudly instead of passing quietly.
+      - name: CPython truth script
+        env:
+          PYTHON_EXE: ${{ steps.py.outputs.python-path }}
+        run: |
+          if [ ! -f tests/truth/python_matrix.sh ]; then
+            echo "::warning::tests/truth/python_matrix.sh is not in this checkout, so the CPython ${{ matrix.python }} truth check was SKIPPED"
+            echo "### CPython ${{ matrix.python }}: skipped, tests/truth/python_matrix.sh not present" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The script reads the interpreter list from MEMWHY_PYTHONS. It
+          # starts each interpreter itself, so memwhy is its ancestor and no
+          # sudo is needed.
+          export MEMWHY_PYTHONS="$PYTHON_EXE"
+          "$PYTHON_EXE" --version
+          bash tests/truth/python_matrix.sh | tee "$RUNNER_TEMP/python-matrix.txt"
+          {
+            echo "### CPython ${{ matrix.python }}"
+            echo '```'
+            cat "$RUNNER_TEMP/python-matrix.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          arguments: --all-features
+
+  docker:
+    name: Dockerfile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image
+        run: docker build --tag memwhy:ci .
+      # Docker's default AppArmor profile on Ubuntu hosts only lets a
+      # container ptrace peers confined by the same profile. A host process is
+      # unconfined, so reading it needs the profile switched off for memwhy's
+      # container. The first run on GitHub exited 4 without this flag.
+      - name: Run it on a host process, as docs/kubernetes.md describes
+        run: |
+          docker run --rm memwhy:ci --version
+          scripts/ci/smoke.sh docker run --rm --pid=host --cap-add SYS_PTRACE \
+            --security-opt apparmor=unconfined memwhy:ci
+      # A process in another container, with no AppArmor override: both
+      # containers run under docker-default, so this is allowed.
+      - name: Look at another container without the AppArmor override
+        run: |
+          docker run -d --name memwhy-target alpine:latest sleep 300
+          trap 'docker rm -f memwhy-target >/dev/null' EXIT
+          docker run --rm --pid=container:memwhy-target --cap-add SYS_PTRACE memwhy:ci --json 1 > "$RUNNER_TEMP/peer.json"
+          jq -e '.rss_bytes == ([.buckets[].bytes] | add)' "$RUNNER_TEMP/peer.json" > /dev/null
+
+  # One job to require in branch protection, so the matrix can change without
+  # editing the protection rules.
+  ci-ok:
+    name: CI passed
+    if: always()
+    needs: [lint, scripts, test, msrv, build-static, distros, python, deny, docker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || exit 1
+          done
