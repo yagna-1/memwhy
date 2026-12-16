@@ -20,7 +20,7 @@ serde_json = "1"
 # Error enums with readable messages, without hand-written boilerplate.
 thiserror = "2"
 # Reads ELF files (build id, symbols, program headers) without unsafe code.
-object = { version = "0.36", default-features = false, features = ["read_core", "elf", "std"] }
+object = { version = "0.41", default-features = false, features = ["read_core", "elf", "std"] }
 # Command line parsing for the binary.
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 # Property tests for the accounting invariants and the parsers.
