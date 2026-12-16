@@ -1,0 +1,30 @@
+[package]
+name = "memwhy"
+description = "Explains why a Linux process is using so much memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "memwhy"
+path = "src/main.rs"
+
+[[test]]
+name = "truth"
+path = "../../tests/truth/harness.rs"
+
+[dependencies]
+memwhy-core.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
