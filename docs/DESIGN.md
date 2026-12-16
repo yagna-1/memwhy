@@ -6,7 +6,7 @@ It reads a live Linux process from outside. It never stops it, injects into it, 
 ## Promises (these are tested, not aspirations)
 1. **Every resident byte lands in exactly one bucket.** Buckets sum to the RSS that `/proc/PID/pagemap` shows. What we cannot explain is
    shown as `unknown`, never hidden or guessed.
-2. **Read only.** We open `/proc/PID/{maps,smaps_rollup,pagemap,mem,status,...}` for reading. No ptrace attach, no signals, no writes.
+2. **Read only.** We open `/proc/PID/{maps,pagemap,mem,status,...}` for reading. No ptrace attach, no signals, no writes.
 3. **Honest confidence.** Each finding carries `exact`, `estimated` or `unknown`. A torn read is retried, then reported.
 4. **Hostile input is normal.** Target memory is untrusted bytes that change while we read. No panic, no unbounded loop, no unbounded
    allocation, whatever the bytes say. Every walk has a step cap; every length is checked against its mapping.
