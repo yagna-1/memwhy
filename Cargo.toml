@@ -24,7 +24,7 @@ object = { version = "0.36", default-features = false, features = ["read_core", 
 # Command line parsing for the binary.
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 # Property tests for the accounting invariants and the parsers.
-proptest = { version = "~1.6", default-features = false, features = ["std"] }
+proptest = { version = "~1.12", default-features = false, features = ["std"] }
 
 memwhy-core = { path = "crates/memwhy-core", version = "0.1.0" }
 
